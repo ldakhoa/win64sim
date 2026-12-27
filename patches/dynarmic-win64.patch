@@ -1,0 +1,198 @@
+--- a/src/dynarmic/backend/x64/a64_interface.cpp
++++ b/src/dynarmic/backend/x64/a64_interface.cpp
+@@ -1,4 +1,4 @@
+-#include <sys/mman.h>
++#include "win_memory.h"
+ /* This file is part of the dynarmic project.
+  * Copyright (c) 2016 MerryMage
+  * SPDX-License-Identifier: 0BSD
+@@ -320,7 +320,7 @@
+         ++run_depth;
+         Impl* const outer_running = t_running;
+         t_running = this;
+-        sigjmp_buf* const outer_interp = interp_leave;  // a nested run (a guest signal handler) is not the interpreter
++        std::jmp_buf* const outer_interp = interp_leave;  // a nested run (a guest signal handler) is not the interpreter
+         interp_leave = nullptr;
+         SCOPE_EXIT {
+             t_running = outer_running;
+@@ -580,7 +580,7 @@
+     }
+
+     // Perf 1: initial-exec (no __tls_get_addr per LookupBlockThunk; 8 bytes of glibc's static TLS surplus)
+-    static thread_local Impl* t_running __attribute__((tls_model("initial-exec")));
++    static thread_local Impl* t_running;
+
+     // x86Sim: tiered translation (shared translations only). This thread's count of how often each block it found
+     // untranslated ran in the interpreter (a block warm on several threads is promoted a little later; no lock).
+@@ -637,8 +637,8 @@
+     // back here, and to the dispatcher, which goes on from the handler's state.
+     void InterpretHere() {
+         volatile u64 blocks_run = 0, insns_run = 0;
+-        sigjmp_buf leave;
+-        if (sigsetjmp(leave, 0)) {
++        std::jmp_buf leave;
++        if (setjmp(leave)) {
+             interp_leave = nullptr;
+             __atomic_fetch_add(&shared->stats.interp_blocks, blocks_run + 1, __ATOMIC_RELAXED);
+             __atomic_fetch_add(&shared->stats.interp_insns, insns_run, __ATOMIC_RELAXED);
+@@ -666,12 +666,12 @@
+     }
+     static constexpr size_t kInterpCountsMax = 64 * 1024;
+     tsl::robin_map<u64, u32, PcHash> interp_counts;  // x86Sim: WantInterpret
+-    sigjmp_buf* interp_leave = nullptr;  // x86Sim: set while InterpretBlock runs on this Jit's innermost Run
++    std::jmp_buf* interp_leave = nullptr;  // x86Sim: set while InterpretBlock runs on this Jit's innermost Run
+     bool InInterpreter() const {
+         return interp_leave != nullptr;
+     }
+     [[noreturn]] void LeaveInterpreter() {
+-        siglongjmp(*interp_leave, 1);
++        std::longjmp(*interp_leave, 1);
+     }
+     CodePtr GetCurrentBlock() {
+         return GetBlock(GetCurrentLocation());
+@@ -1012,7 +1012,7 @@
+         if (!fd_verify) {
+             return;
+         }
+-        fill_ring[fill_ring_pos.fetch_add(1) % kFillRing] = {desc, code, path, static_cast<u32>(shared->invalidate_gen), static_cast<int>(gettid())};
++        fill_ring[fill_ring_pos.fetch_add(1) % kFillRing] = {desc, code, path, static_cast<u32>(shared->invalidate_gen), static_cast<int>(GetCurrentThreadId())};
+     }
+
+     bool invalidate_entire_cache = false;
+@@ -1020,7 +1020,7 @@
+     std::mutex invalidation_mutex;
+ };
+
+-thread_local Jit::Impl* Jit::Impl::t_running __attribute__((tls_model("initial-exec"))) = nullptr;
++thread_local Jit::Impl* Jit::Impl::t_running = nullptr;
+
+ // Perf 1 (X86SIM_A64_PROFILE): which guest PCs reach the dispatcher's C++ lookup, approximately (racy counts in a
+ // fixed open-addressed table; a full table stops recording new PCs)
+--- a/src/dynarmic/common/vma_name.h
++++ b/src/dynarmic/common/vma_name.h
+@@ -5,15 +5,10 @@
+ #include <cstddef>
+ #include <cstdlib>
+ #include <new>
+-#include <sys/mman.h>
+-#include <sys/prctl.h>
++#include "win_memory.h"
+ namespace Dynarmic {
+-inline void NameVma(void* p, std::size_t len, const char* name) {
+-    static const bool on = [] { const char* e = std::getenv("X86SIM_A64_VMANAME"); return !(e && std::atoi(e) == 0); }();
+-    if (on && p) {
+-        prctl(0x53564d41 /* PR_SET_VMA */, 0 /* PR_SET_VMA_ANON_NAME */, reinterpret_cast<unsigned long>(p), len, name);
+-    }
+-}
++// /proc mapping labels have no Windows consumer.
++inline void NameVma(void*, std::size_t, const char*) {}
+
+ // RAM 2 (JIT): allocator for the emitter's per-block metadata containers (block descriptors, link tables, fastmem
+ // sites, relocations). Arrays of 64 KB and up get their own anonymous mapping named "a64:meta:<what>" so smaps
+--- a/src/dynarmic/backend/x64/emit_x64.h
++++ b/src/dynarmic/backend/x64/emit_x64.h
+@@ -15,7 +15,7 @@
+ #include <type_traits>
+ #include <vector>
+
+-#include <sys/mman.h>
++#include "win_memory.h"
+ #include "dynarmic/common/vma_name.h"
+ #include <new>
+
+--- a/src/dynarmic/backend/x64/emit_x64.cpp
++++ b/src/dynarmic/backend/x64/emit_x64.cpp
+@@ -4,7 +4,7 @@
+  */
+
+ #include "dynarmic/common/vma_name.h"
+-#include <sys/mman.h>
++#include "win_memory.h"
+ #include "dynarmic/backend/x64/emit_x64.h"
+
+ #include <algorithm>
+--- a/src/dynarmic/backend/x64/a64_emit_x64.cpp
++++ b/src/dynarmic/backend/x64/a64_emit_x64.cpp
+@@ -6,6 +6,9 @@
+ #include "dynarmic/common/vma_name.h"
+ #include <bit>
+ #include <cerrno>
++#include <unistd.h>
++#include <stdexcept>
++#ifndef _WIN32 // Linux persistent cache dependencies
+ #include <dirent.h>
+ #include <dlfcn.h>
+ #include <sched.h>
+@@ -22,6 +25,7 @@
+ #include <sys/personality.h>
+ #include <malloc.h>
+ #include <fcntl.h>
++#endif
+ #include "dynarmic/backend/x64/a64_emit_x64.h"
+ #include <immintrin.h>
+ #include <algorithm>
+@@ -901,6 +905,7 @@
+
+ // <base>.tmp.<pid>.<random>: every phone has its own pid namespace, so the same program has the same pid in each
+ // (x86sim#843). Open it with O_EXCL.
++#ifndef _WIN32 // Linux persistent cache
+ std::string UniqueTmpPath(const std::string& base) {
+     u64 rnd = 0;
+     if (getrandom(&rnd, sizeof rnd, 0) != static_cast<ssize_t>(sizeof rnd)) {
+@@ -917,6 +922,7 @@
+ constexpr char kPersistMagic[8] = {'A', '6', '4', 'J', 'C', '0', '6', '\0'};
+ // x86Sim Speed 18: one chunk (library / executable) of a chunked AOT image, see SaveChunk / AssembleChunks.
+ constexpr char kChunkMagic[8] = {'A', '6', '4', 'C', 'K', '0', '1', '\0'};
++#endif
+ constexpr u64 kWholeSlab = ~0ull;
+
+ // The .idx beside a .map (PublishStaticIndex). Also part of both files' name: builds with the same layout share a name,
+@@ -1000,6 +1006,15 @@
+
+ // x86Sim Speed 18: code_off == kWholeSlab saves the whole slab (A64JC06); otherwise only blocks from code_off on, as
+ // an A64CK01 chunk (header, then u64 code_off, then the same sections; the code section holds [code_off, code_size)).
++#ifdef _WIN32
++size_t A64EmitX64::SaveChunk(const std::string&, const u8[16], u64, u64, u64, u64) {
++    throw std::logic_error("persistent translation cache is unavailable on Windows");
++}
++
++std::vector<u64> A64EmitX64::ReadPersistentDescriptors(const std::string&, const u8[16], u64) {
++    throw std::logic_error("persistent translation cache is unavailable on Windows");
++}
++#else
+ size_t A64EmitX64::SaveChunk(const std::string& path, const u8 cache_uuid[16], u64 build_id,
+                              u64 cache_lo, u64 cache_hi, u64 code_off) {
+     const bool chunk = code_off != kWholeSlab;
+@@ -1309,6 +1324,7 @@
+     return out;
+ }
+
++#endif
+ void A64EmitX64::BeginChunk(u64 code_off) {
+     std::unique_lock lock{shared_mutex};
+     ClearCache();
+@@ -1337,6 +1353,16 @@
+     code.DisableWriting();
+ }
+
++#ifdef _WIN32
++std::vector<u8> A64EmitX64::ReadPersistentPool(const std::string&) {
++    throw std::logic_error("persistent translation cache is unavailable on Windows");
++}
++
++size_t A64EmitX64::LoadPersistentCache(const std::string&, const u8[16], u64, u64, u64, bool) {
++    throw std::logic_error("persistent translation cache is unavailable on Windows");
++}
++
++#else // Linux-only shared file mappings for persisted code
+ namespace {
+ struct FileView {
+     PersistHeader hdr{};
+@@ -2350,6 +2376,7 @@
+     return true;
+ }
+
++#endif
+ std::string A64EmitX64::MemoryReport() const {
+     const auto mb = [](double b) { return b / 1048576.0; };
+     char buf[512];

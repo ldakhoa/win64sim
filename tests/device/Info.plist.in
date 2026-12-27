@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>org.win64sim.counter</string>
+    <key>CFBundleExecutable</key><string>Counter</string>
+    <key>CFBundleDisplayName</key><string>Counter</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>VERSION</string>
+</dict>
+</plist>

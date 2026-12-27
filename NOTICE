@@ -1,0 +1,19 @@
+Win64Sim is an independent, modified port of parts of x86Sim.
+Copyright (C) 2025-2026 the x86Sim authors.
+The original is available at https://github.com/x86sim/x86sim
+Revision 745e0d4ab9d941dfe656003030605ce4ffd7a4ae, GPL-3.0-or-later.
+The x86Sim name and artwork remain with their respective owners.
+Win64Sim's own code is GPL-3.0-or-later. See LICENSE.
+
+The A64 backend is x86Sim's fork of Dynarmic, pinned in external/dynarmic.
+https://github.com/x86sim/dynarmic
+The changes in patches/ and windows/dynarmic adapt that version for Win64Sim
+and are provided under 0BSD, matching the upstream files. Original source
+notices and dependency licenses are in the submodule and its externals.
+external/darlingserver is the x86Sim fork of Darling's server.
+https://github.com/x86sim/darlingserver/tree/abefe846cf2c1de814ccb4257a9463742299f156
+The generated RPC wrappers and headers, RPC ring and Mach shared queues
+are GPL-3.0-or-later. Copyright (C) Darling developers and Lubos Dolezel.
+See the pinned submodule for the original notices and sources.
+
+No Apple SDKs, runtimes, binaries or artwork are included.

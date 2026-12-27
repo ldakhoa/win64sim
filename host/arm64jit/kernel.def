@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ordered fixture exports. The implementation index is a SyscallHelpers
+// v18 slot. The dylib thunks use a separate SVC range (0x100 + slot).
+KERNEL(mmap, 5)
+KERNEL(munmap, 6)
+KERNEL(vm_allocate, 14)
+KERNEL(vm_deallocate, 15)
+KERNEL(vm_protect, 16)
+KERNEL(mach_port_deallocate, 22)
+KERNEL(task_self_trap, 23)
+KERNEL(mach_timebase_info, 24)
+KERNEL(__error, 28)
+KERNEL(mach_absolute_time, 29)
+KERNEL(task_info, 48)
+KERNEL(vm_copy, 60)

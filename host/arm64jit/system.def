@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SVC numbers for the two native export tables. Separate from dyld helpers.
+PLATFORM(_platform_memmove, 0x201)
+PLATFORM(_platform_memset, 0x202)
+PLATFORM(_platform_memcmp, 0x203)
+PTHREAD(pthread_key_create, 0x301)
+PTHREAD(pthread_key_delete, 0x302)
+PTHREAD(pthread_get_stackaddr_np, 0x303)
+PTHREAD(pthread_get_stacksize_np, 0x304)
+PTHREAD(pthread_create, 0x305)
+PTHREAD(pthread_join, 0x306)
+PTHREAD(pthread_exit, 0x307)
+PTHREAD(pthread_mutex_init, 0x308)
+PTHREAD(pthread_mutex_destroy, 0x309)
+PTHREAD(pthread_mutex_trylock, 0x30a)
+PTHREAD(pthread_mutex_lock, 0x30b)
+PTHREAD(pthread_mutex_unlock, 0x30c)

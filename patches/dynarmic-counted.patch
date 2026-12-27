@@ -1,0 +1,14 @@
+--- a/src/dynarmic/backend/x64/a64_interface.cpp
++++ b/src/dynarmic/backend/x64/a64_interface.cpp
+@@ -82,7 +82,10 @@
+         std::make_unique<ArgCallback>(Devirtualize<&A64::UserCallbacks::GetTicksRemaining>(cb)),
+         conf.enable_cycle_counting,
+         [conf](BlockOfCode& code) { EmitPinned(code, conf.pinned_regs, true); },
+-        conf.shared_translations,
++        // The extra host-call stack header moves RSP after the cycle
++        // counters are initialized. Counted runs need a fixed stack frame.
++        // Keep sharing translated blocks and use ordinary guest calls.
++        conf.shared_translations && !conf.enable_cycle_counting,
+         [conf](BlockOfCode& code, bool store) { EmitPinned(code, conf.pinned_regs, store, A64::PinnedRegisters::kCalleeSaved); },
+     };
+ }

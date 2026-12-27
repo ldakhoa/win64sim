@@ -1,0 +1,6 @@
+[submodule "external/dynarmic"]
+	path = external/dynarmic
+	url = https://github.com/x86sim/dynarmic.git
+[submodule "external/darlingserver"]
+	path = external/darlingserver
+	url = https://github.com/x86sim/darlingserver.git

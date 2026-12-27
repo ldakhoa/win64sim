@@ -1,0 +1,142 @@
+name: Native ARM64 execution
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guests:
+    name: Assemble freestanding ARM64 Mach-O fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check contributor documentation and fixture packaging
+        run: |
+          python3 -B tools/check_docs.py
+          python3 -B tests/source_package.py
+      - name: Cross-link on Linux without an SDK
+        run: |
+          if ! command -v ld64.lld-18; then
+            sudo apt-get update -qq
+            sudo apt-get install --no-install-recommends -y lld-18
+          fi
+          CLANG=clang-18 LD64=ld64.lld-18 bash tests/build-guests.sh
+          python3 -B tools/stage_guests.py build-guests build-transfer
+          llvm-objdump-18 --macho --private-headers build-guests/hello.macho
+          llvm-objdump-18 --macho --private-headers build-guests/usr/lib/dyld_sim
+          llvm-objdump-18 --macho --dylibs-used --indirect-symbols build-guests/linked.macho
+          llvm-objdump-18 --macho --private-headers build-guests/startup.macho
+          llvm-objdump-18 --macho --private-headers build-guests/Modules/libtop.dylib
+          llvm-objdump-18 --macho --dylibs-used build-guests/runtime.macho
+          llvm-objdump-18 --macho --disassemble build-guests/usr/lib/system/libsystem_kernel.dylib
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: guest-images
+          path: build-transfer/
+          if-no-files-found: error
+          retention-days: 1
+
+  native:
+    needs: guests
+    name: Native ${{ matrix.os }} x64
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check out x86Sim's pinned Darling server, translator and x64 dependencies
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git submodule update --init --depth 1 external/dynarmic external/darlingserver
+          git -C external/dynarmic submodule update --init --depth 1 --jobs 4 -- externals/fmt externals/mcl externals/robin-map externals/xbyak externals/zycore externals/zydis
+          git submodule status --recursive
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+        if: runner.os == 'Windows'
+        id: toolchain
+        with:
+          msystem: UCRT64
+          release: false
+          cache: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-boost
+      - name: Select native x64 tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "${{ steps.toolchain.outputs.msys2-location }}\ucrt64\bin" >> "$env:GITHUB_PATH"
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y libboost-dev
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: guest-images
+          path: build-guests
+      - name: Match the guest source and notices to the checkout
+        run: python -B tools/fixture_source.py verify build-guests/source
+      - name: Configure the native x64 host
+        run: |
+          gcc -dumpmachine
+          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DWIN64SIM_GUESTS=build-guests -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - name: Build the native supervisor and generated RPC client
+        run: cmake --build build --target win64sim-server win64sim darling_client ports-test session-test complex-test domain-test images-test runtime-test thread-data-test --parallel 2 -- -k 10
+      - name: Exercise image mapping, Darling RPC and Mach queues
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Build arm64host and the translator
+        run: cmake --build build --target arm64host --parallel 2 -- -k 10
+      - name: Verify native execution, guest ABI, process isolation and error handling
+        run: python tests/verify.py build/arm64host${{ runner.os == 'Windows' && '.exe' || '' }} build-guests
+      - name: Leave an ARM64 app and a second service manager idle beyond the transport deadline
+        run: python -B tests/launcher.py build/arm64host${{ runner.os == 'Windows' && '.exe' || '' }} build-guests
+      - name: Repeat supervisor teardown during Linux process exit
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          checks=()
+          for ((i=0; i<25; ++i)); do
+            checks+=(Execution.test_server_loss_reaps_both_hosts Execution.test_service_crash_isolated_from_other_domain)
+          done
+          if ! python -B tests/verify.py build/arm64host build-guests "${checks[@]}" >build/teardown.log 2>&1; then
+            cat build/teardown.log
+            exit 1
+          fi
+          grep '^Ran 50 tests' build/teardown.log
+      - name: Confirm native Windows rejects the Arm compatibility target
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if python -B tests/verify.py build/arm64host.exe build-guests --windows-on-arm Execution.test_host_architecture > build/wrong-host.log 2>&1; then
+            echo "The Arm check incorrectly accepted native x64."
+            exit 1
+          fi
+          grep -E '^AssertionError: .*Expected Windows on Arm' build/wrong-host.log
+      - name: Stage and verify the Windows test kit without the compiler on PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $python = (Get-Command python.exe).Source
+          & $python -B tools/stage.py build build-guests build-kit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Set-Location build-kit
+          & $python -B verify.py arm64host.exe guests
